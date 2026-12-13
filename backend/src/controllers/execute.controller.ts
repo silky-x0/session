@@ -16,6 +16,10 @@ export const executeCode = async (
     throw new AppError(400, "Both 'language' and 'code' fields are required");
   }
 
+  if (typeof code !== "string" || (stdin !== undefined && typeof stdin !== "string")) {
+    throw new AppError(400, "'code' and 'stdin' must be strings");
+  }
+
   // Cap language length before it can be reflected back in error messages
   if (typeof language !== "string" || language.length > PAYLOAD_LIMITS.languageChars) {
     throw new AppError(413, `'language' exceeds the maximum allowed length of ${PAYLOAD_LIMITS.languageChars} characters`);

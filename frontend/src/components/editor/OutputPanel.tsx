@@ -22,6 +22,7 @@ import * as Y from "yjs";
 import { useUpdateMyPresence, useRoom } from "@liveblocks/react/suspense";
 import type { ExecutionMetric, PerformanceData, PerformanceStatus } from "./metrics/types";
 import { authedFetch } from "../../lib/apiClient";
+import { RUN_LOCK_KEY, isRunLockHeld, useRunLockHeld } from "../../lib/runLock";
 
 const SUPPORTED_LANGUAGES = [
   "python",
@@ -35,6 +36,9 @@ const SUPPORTED_LANGUAGES = [
   "swift",
   "zig"
 ];
+
+// Each case is one JDoodle call; the backend allows 5 runs/min per room
+const MAX_TESTCASES = 5;
 
 interface OutputLine {
   id: string;
@@ -104,7 +108,7 @@ export function OutputPanel({
   setPerfData,
 }: OutputPanelProps) {
   const [outputs, setOutputs] = useState<OutputLine[]>([]);
-  const [isRunning, setIsRunning] = useState(false);
+  const isRunning = useRunLockHeld(yExec);
   const [execStats, setExecStats] = useState<Record<number, { memory?: string | number; cpuTime?: string | number }>>({});
   const [activeTab, setActiveTab] = useState<"console" | "testcase">("console");
   
@@ -124,25 +128,17 @@ export function OutputPanel({
     setOutputs(yOutput.toArray() as OutputLine[]);
   }, [yOutput]);
 
-  const syncExecState = useCallback(() => {
-    if (!yExec) return;
-    setIsRunning(!!yExec.get("isRunning"));
-  }, [yExec]);
-
   useEffect(() => {
-    if (!yOutput || !yExec) return;
+    if (!yOutput) return;
 
     syncFromYjs();
-    syncExecState();
 
     yOutput.observe(syncFromYjs);
-    yExec.observe(syncExecState);
 
     return () => {
       yOutput.unobserve(syncFromYjs);
-      yExec.unobserve(syncExecState);
     };
-  }, [yOutput, yExec, syncFromYjs, syncExecState]);
+  }, [yOutput, syncFromYjs]);
 
   useEffect(() => {
     outputEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -155,7 +151,7 @@ export function OutputPanel({
 
   const handleRun = async () => {
     if (!yExec || !yOutput) return;
-    if (yExec.get("isRunning")) return;
+    if (isRunLockHeld(yExec)) return;
 
     let code: string | undefined;
     if (getCode) {
@@ -185,7 +181,7 @@ export function OutputPanel({
     }
 
     // Acquire lock and reset execution status
-    yExec.set("isRunning", true);
+    yExec.set(RUN_LOCK_KEY, Date.now());
     setExecStats({});
     setActiveTab("console");
     setActiveResultCaseIndex(0);
@@ -286,7 +282,7 @@ export function OutputPanel({
             newOutputs.push({
               id: `${now}-timeout-${index}`,
               type: "warning",
-              content: "Execution timed out (10s limit)",
+              content: "Execution timed out",
               timestamp: getTimestamp(),
               caseIndex: index,
             });
@@ -396,7 +392,7 @@ export function OutputPanel({
       }
     } finally {
       // Release lock
-      yExec.set("isRunning", false);
+      yExec.set(RUN_LOCK_KEY, false);
     }
   };
 
@@ -592,6 +588,7 @@ export function OutputPanel({
                         </div>
                       );
                     })}
+                    {testcases.length < MAX_TESTCASES && (
                     <button
                       onClick={() => {
                         setTestcases([...testcases, ""]);
@@ -602,6 +599,7 @@ export function OutputPanel({
                     >
                       <Plus className="w-3 h-3" />
                     </button>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-2">

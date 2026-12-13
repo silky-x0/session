@@ -3,15 +3,24 @@ import dotenv from "dotenv";
 dotenv.config();
 
 
-const getCorsOrigin = () => {
-  // if (process.env.NODE_ENV === 'production') {
-  //   return process.env.FRONTEND_URL || 'https://session-ecru.vercel.app';
-  // }
-  return '*';
+const getCorsOrigin = (): string | string[] => {
+  const origins = (process.env.FRONTEND_URL || "")
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+  return origins.length > 0 ? origins : '*';
 };
+
+if (!process.env.SESSION_TOKEN_SECRET) {
+  console.warn(
+    "[Auth] SESSION_TOKEN_SECRET is not set — signing room tokens with LIVEBLOCKS_SECRET_KEY. " +
+      "Set a dedicated secret so rotating Liveblocks keys doesn't invalidate sessions.",
+  );
+}
 
 export const config = {
   port: process.env.PORT || 3000,
+  trustProxyHops: Number(process.env.TRUST_PROXY_HOPS ?? 1),
   geminiApiKey: process.env.GEMINI_API_KEY,
   openRouterApiKey: process.env.OPEN_ROUTER_KEY,
   frontendUrl: process.env.FRONTEND_URL,

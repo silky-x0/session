@@ -1,22 +1,29 @@
 import { GoogleGenAI } from "@google/genai";
 import { config } from "../config/env";
+import { z } from "zod";
 import { AppError } from "../middleware/errorHandler";
-import { json } from "node:stream/consumers";
 
 // This service uses its own dedicated model, independent of the global aiConfig
 const ai = new GoogleGenAI({ apiKey: config.geminiApiKey });
 const SESSION_MODEL = "gemini-2.5-flash";
 
-export type AIRawResponse = {
-  title: string;
-  language: string;
-  content: string;
-  difficulty: string;
-  starter_code: string;
-  hints: string[];
-  complexity: { time: string; space: string };
-  question: string;
-};
+// Model output lands in the shared room doc, so check its shape; malformed optional fields are dropped
+const optionalString = z.string().optional().catch(undefined);
+const aiRawResponseSchema = z.object({
+  title: optionalString,
+  language: z.string(),
+  content: z.string(),
+  difficulty: optionalString,
+  starter_code: optionalString,
+  hints: z.array(z.string()).optional().catch(undefined),
+  complexity: z
+    .object({ time: z.string(), space: z.string() })
+    .optional()
+    .catch(undefined),
+  question: optionalString,
+});
+
+export type AIRawResponse = z.infer<typeof aiRawResponseSchema>;
 
 export const generateAIContentGemini = async (
   prompt: string,
@@ -65,5 +72,16 @@ export const generateAIContentGemini = async (
     throw new AppError(501, "No content generated");
   }
 
-  return JSON.parse(raw);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new AppError(502, "AI returned invalid JSON");
+  }
+
+  const result = aiRawResponseSchema.safeParse(parsed);
+  if (!result.success) {
+    throw new AppError(502, "AI response is missing required fields");
+  }
+  return result.data;
 };

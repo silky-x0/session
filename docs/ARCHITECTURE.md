@@ -99,7 +99,7 @@ HTTP Request
   → express.json() body parser (512 KB global cap → 413)
   → globalApiLimiter (all /api/* routes)
   → POST /api/sessions/:roomId/token (public) ← mints room session token, exits here
-  → validateSessionToken on protected routes (/api/code/*, /api/ai/chat, POST /api/ai/session/generate-remaining, POST /livekit/token)
+  → validateSessionToken on protected routes (/api/code/*, /api/ai/chat, POST /api/ai/session/retry-question, POST /livekit/token)
       401 missing/invalid/expired · 403 room mismatch · req.session = payload
   → Route-specific dual-key limiters
     → Controller (controllers/, per-field payload caps → 413)
@@ -114,7 +114,7 @@ The product is login-less: anyone with a room link can collaborate via Liveblock
 
 1. Client entering the editor calls `POST /api/sessions/:roomId/token` (public, rate-limited).
 2. Backend returns a short-lived (2 h) self-contained JWT (HS256, `node:crypto` — no extra deps) bound to `{ roomId, iat, exp }`, signed with `SESSION_TOKEN_SECRET` (falls back to `LIVEBLOCKS_SECRET_KEY`).
-3. Every request to `/api/code/*`, `/api/ai/chat`, `POST /api/ai/session/generate-remaining` and `POST /livekit/token` carries `Authorization: Bearer <token>`.
+3. Every request to `/api/code/*`, `/api/ai/chat`, `POST /api/ai/session/retry-question` and `POST /livekit/token` carries `Authorization: Bearer <token>`.
 4. `validateSessionToken` (`middleware/auth.ts`) verifies signature + expiry (401), that the token's room matches the request's target room resolved from `body.roomId → query.room → x-room-id → Referer` (403), then attaches the decoded payload as `req.session`. Stateless — no Redis lookup; rate limiting handles volume separately.
 5. The frontend caches tokens per room in `lib/apiClient.ts` and transparently re-mints once on a 401.
 
@@ -132,7 +132,7 @@ backend/src/
 │   ├── liveblock.ts          ← Liveblocks Node client
 │   └── redis.ts              ← connection factory + fail-fast helper
 ├── controllers/
-│   ├── session.controller.ts      ← POST /api/ai/session + generate-remaining
+│   ├── session.controller.ts      ← POST /api/ai/session (+ Q2–Q5 kickoff) + retry-question
 │   ├── aichat.controller.ts       ← POST /api/ai/chat
 │   ├── execute.controller.ts      ← POST /api/code/execute
 │   ├── livekit.controller.ts       ← POST /livekit/token (room-bound SFU token)
@@ -144,28 +144,27 @@ backend/src/
 │   ├── errorHandler.ts       ← global error handler
 │   ├── asyncHandler.ts       ← wraps async route handlers
 │   ├── auth.ts               ← validateSessionToken (Bearer room token) middleware
-│   ├── rateLimiter.ts        ← Token Bucket rate limiting middleware (Redis-backed)
+│   ├── rateLimiter.ts        ← Token Bucket rate limiting (atomic Redis Lua, in-memory fallback)
 │   └── verifyLiveblocksWebhook.ts ← HMAC verify (raw body)
 ├── queues/
 │   └── roomDeletion.queue.ts ← scheduleRoomDeletion() + cancelRoomDeletion()
 ├── workers/
 │   └── roomDeletion.worker.ts ← safety re-check + liveblocks.deleteRoom()
 ├── routes/
-│   ├── ai.routes.ts          ← /api/ai/session, /api/ai/session/generate-remaining, /api/ai/chat
+│   ├── ai.routes.ts          ← /api/ai/session, /api/ai/session/retry-question, /api/ai/chat
 │   ├── code.routes.ts        ← /api/code/execute
 │   ├── session.routes.ts     ← /api/sessions/:roomId/token
 │   ├── livekit.routes.ts     ← /livekit/token
 │   └── webhook.routes.ts     ← /webhook (raw body, no rate limiters)
 ├── services/
-│   ├── session.service.ts    ← Q1 gen → Liveblocks seed (Q1 + 4 pending slots)
+│   ├── gemini.service.ts     ← Q1–Q5 generation (zod-validated JSON output)
 │   ├── questionGenerator.service.ts ← background Q2–Q5 gen (retry + delta-patch)
 │   ├── ai/                   ← promptClassifier.ts, prompts.ts (follow-ups), providers/
 │   ├── liveblocks.service.ts ← Node SDK wrapper + patchLiveblocksQuestionSlot
 │   ├── livekit.service.ts    ← SFU token minting
 │   ├── token.service.ts      ← room session JWT mint/verify
 │   ├── aichat.service.ts     ← streaming AI chat
-│   ├── execute.service.ts    ← JDoodle API execution (JDoodle-only, no Docker runner)
-│   └── yjs.service.ts        ← (legacy) in-memory Yjs store
+│   └── execute.service.ts    ← JDoodle API execution (JDoodle-only, no Docker runner, 20 s timeout)
 └── utils/
     └── languageMapper.ts     ← maps language names → JDoodle codes
 ```
@@ -177,18 +176,19 @@ When a user clicks **"Start Session"** with AI generation enabled:
 ```
 1. Frontend POSTs to /api/ai/session  { prompt }
 2. Backend classifies prompt (heuristic-first promptClassifier, AI fallback) → "problem" | "profile"
-3. session.service.ts generates Q1 (Gemini by default, OpenRouter via AI_PROVIDER)
+3. gemini.service.ts generates Q1 (Gemini by default, OpenRouter via AI_PROVIDER)
 4. liveblocks.service.ts seeds the Liveblocks room via Node SDK:
      - yDoc.getArray("questions").insert() ← [Q1 ready + 4 pending slots]
      - yDoc.getText("monaco-q0").insert()   ← Q1 starter code (legacy "monaco" retired, kept as fallback)
-5. Backend returns { roomId, promptType } immediately — no waiting for Q2–Q5
+     - meta.prompt / meta.promptType         ← generation context for later retries
+5. Backend starts Q2–Q5 generation in the background and returns { roomId, promptType } immediately
 6. Frontend navigates to /editor?room=<roomId>&nickname=<name>
 7. RouteTransition overlay stays until useStatus() === "connected"
-8. After room sync, frontend fires POST /api/ai/session/generate-remaining once
-   (guarded by pending-check + execution.queueStarted flag) → 202 fire-and-forget
-9. questionGenerator.service.ts generates Q2→Q5 sequentially:
+8. questionGenerator.service.ts generates Q2→Q5 sequentially:
      patch slot → "generating" → AI call (buildFollowUpPrompt) → patch slot → "ready"
-     + seed Y.Text("monaco-qN") — auto-retry ×2, else "error" with manual Retry (startFromIndex)
+     + seed Y.Text("monaco-qN") — auto-retry ×2, else "error"
+9. Manual Retry on a failed slot → POST /api/ai/session/retry-question { roomId, index }
+     → 409 unless that slot is "error"; regenerates only that slot from meta.prompt
 ```
 
 ---

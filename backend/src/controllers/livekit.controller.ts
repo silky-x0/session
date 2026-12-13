@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { createLivekitToken } from "../services/livekit.service";
 import { AppError } from "../middleware/errorHandler";
@@ -33,7 +34,12 @@ export const issueLivekitToken = async (
     throw new AppError(403, "Session token is not valid for this room");
   }
 
-  const token = await createLivekitToken({ roomId, identity, name });
+  // Server-side suffix: a client reusing someone's identity would otherwise kick them from the call
+  const token = await createLivekitToken({
+    roomId,
+    identity: `${identity}-${randomUUID().slice(0, 8)}`,
+    name: name || identity,
+  });
 
   res.json({
     token,

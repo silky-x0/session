@@ -14,6 +14,7 @@ export const PAYLOAD_LIMITS = {
   promptBytes: 8 * KB,
   codeContextBytes: 20 * KB,
   historyEntries: 50,
+  historyEntryChars: 32 * KB,
   languageChars: 32,
 } as const;
 

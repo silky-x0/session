@@ -25,9 +25,17 @@ type AIResponse = {
   question?: string;
 };
 
+export type PromptType = "problem" | "profile";
+
+export type GenerationOrigin = {
+  prompt: string;
+  promptType: PromptType;
+};
+
 export const seedLiveblocksRoom = async (
   roomId: string,
   aiResponse: AIResponse,
+  origin?: GenerationOrigin,
 ) => {
   const doc = new Y.Doc();
 
@@ -39,6 +47,10 @@ export const seedLiveblocksRoom = async (
 
     const metaMap = doc.getMap("meta");
     metaMap.set("language", aiResponse.language);
+    if (origin) {
+      metaMap.set("prompt", origin.prompt);
+      metaMap.set("promptType", origin.promptType);
+    }
 
     if (aiResponse.title) metaMap.set("title", aiResponse.title);
     if (aiResponse.difficulty) metaMap.set("difficulty", aiResponse.difficulty);
@@ -83,15 +95,51 @@ export const seedLiveblocksRoom = async (
   doc.destroy();
 };
 
+async function loadRoomDoc(roomId: string): Promise<Y.Doc> {
+  const currentBinary = await liveblocks.getYjsDocumentAsBinaryUpdate(roomId);
+  const ydoc = new Y.Doc();
+  Y.applyUpdate(ydoc, new Uint8Array(currentBinary));
+  return ydoc;
+}
+
+export type QuestionGenerationContext = {
+  origin: GenerationOrigin | null;
+  slotStatuses: (QuestionSlot["status"] | undefined)[];
+  readyTitles: string[];
+};
+
+export async function getQuestionGenerationContext(
+  roomId: string,
+): Promise<QuestionGenerationContext> {
+  const ydoc = await loadRoomDoc(roomId);
+  try {
+    const meta = ydoc.getMap("meta");
+    const prompt = meta.get("prompt");
+    const slots = ydoc.getArray<Y.Map<any>>("questions").toArray();
+    return {
+      origin:
+        typeof prompt === "string" && prompt
+          ? {
+              prompt,
+              promptType: meta.get("promptType") === "profile" ? "profile" : "problem",
+            }
+          : null,
+      slotStatuses: slots.map((slot) => slot.get("status")),
+      readyTitles: slots
+        .filter((slot) => slot.get("status") === "ready" && slot.get("title"))
+        .map((slot) => slot.get("title") as string),
+    };
+  } finally {
+    ydoc.destroy();
+  }
+}
+
 export async function patchLiveblocksQuestionSlot(
   roomId: string,
   slotIndex: number,
   updates: Partial<QuestionSlot>
 ): Promise<void> {
-  const currentBinary = await liveblocks.getYjsDocumentAsBinaryUpdate(roomId);
-
-  const ydoc = new Y.Doc();
-  Y.applyUpdate(ydoc, new Uint8Array(currentBinary));
+  const ydoc = await loadRoomDoc(roomId);
 
   let deltaUpdate: Uint8Array | null = null;
   ydoc.on("update", (update: Uint8Array) => {
@@ -120,10 +168,7 @@ export async function seedQuestionTextSlot(
   slotIndex: number,
   content: string
 ): Promise<void> {
-  const currentBinary = await liveblocks.getYjsDocumentAsBinaryUpdate(roomId);
-
-  const ydoc = new Y.Doc();
-  Y.applyUpdate(ydoc, new Uint8Array(currentBinary));
+  const ydoc = await loadRoomDoc(roomId);
 
   let deltaUpdate: Uint8Array | null = null;
   ydoc.on("update", (update: Uint8Array) => {
