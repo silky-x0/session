@@ -11,6 +11,9 @@ import livekitRoutes from "./routes/livekit.routes";
 import webhookRoutes from "./routes/webhook.routes";
 const app = express();
 
+// Behind Render's proxy req.ip is the load balancer unless we trust its X-Forwarded-For hop
+app.set("trust proxy", config.trustProxyHops);
+
 app.use(
   cors({
     origin: config.cors.origin,

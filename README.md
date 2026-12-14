@@ -48,11 +48,11 @@
 |---|---|
 | **Live editing** | One file, multiple cursors. Monaco (VS Code's editor) synced over Yjs + Liveblocks, in any language. |
 | **AI questions** | Enter a topic ("sliding window") or a role ("senior backend, Go") on the home page. Q1 generates immediately, Q2–Q5 follow in the background. Each question gets its own code buffer, hints, difficulty, and solution. An AI chat panel lives inside the editor. Gemini by default, OpenRouter via `AI_PROVIDER`. |
-| **Run code** | Execution through JDoodle against custom test cases, with a shared console and timing metrics for every run. |
-| **Interview view** | Question browser with difficulty, hints, time/space notes, and revealable solutions. Presence dots show who is on which question. Failed generations show a retry button instead of dying quietly. |
+| **Run code** | Execution through JDoodle against up to 5 custom test cases per run (20 s timeout each), with a shared console and timing metrics for every run. One run at a time per room; the shared lock frees itself after 60 s if the runner disconnects. |
+| **Interview view** | Question browser with difficulty, hints, time/space notes, and revealable solutions. Presence dots show who is on which question. Failed generations show a retry button that regenerates only that question. |
 | **Calls built in** | LiveKit audio and video inside the room. No separate meeting app. |
 | **Whiteboard** | Shared Excalidraw board for sketching approaches together. |
-| **Rate limiting** | Redis token bucket keyed by IP and room. Protected routes require a short-lived room session token (`POST /api/sessions/:roomId/token`). Fails open if Redis goes down. |
+| **Rate limiting** | Atomic Redis token bucket keyed by IP and room, with an in-memory fallback while Redis is down. Protected routes require a short-lived room session token (`POST /api/sessions/:roomId/token`). |
 | **Presence** | Roster, live cursors, typing indicators, and sync status, with a notice on disconnect. |
 
 Planned work (follow mode, inline comments, session playback) lives in [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -174,6 +174,8 @@ Open `http://localhost:5173`, describe a session or start empty, and send the li
 
 | Doc | Contents |
 |-----|----------|
+| [backend/README.md](backend/README.md) | Backend setup, scripts, routes, rate limits |
+| [frontend/README.md](frontend/README.md) | Frontend setup and scripts |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design, data flow, rate limiting, execution pipeline |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Done, in progress, planned |
 | [docs/ENV_VARS.md](docs/ENV_VARS.md) | Every backend and frontend env var |

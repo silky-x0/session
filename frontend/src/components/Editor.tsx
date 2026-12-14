@@ -23,6 +23,7 @@ import { Whiteboard } from "./editor/Whiteboard";
 import { PerformanceMetricsCard } from "./editor/metrics/PerformanceMetricsCard";
 import type { ExecutionMetric, PerformanceData } from "./editor/metrics/types";
 import { authedFetch } from "../lib/apiClient";
+import { useRunLockHeld } from "../lib/runLock";
 
 import { VideoCall } from "./editor/neoVideoCall";
 
@@ -77,6 +78,16 @@ interface QuestionSlot {
 }
 
 const getQuestionTextName = (index: number) => `monaco-q${index}`;
+
+// Shared doc fields are written by any room member, so a bad value must not throw inside an observer
+const parseJsonField = (value: unknown) => {
+  if (typeof value !== "string" || !value) return undefined;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return undefined;
+  }
+};
 
 type MobilePanel = "editor" | "chat" | "output" | "whiteboard";
 
@@ -135,7 +146,6 @@ function CollaborativeEditorInner({
   const [isSwitching, setIsSwitching] = useState(false);
   const switchTimeoutRef = useRef<number | null>(null);
   const activeQuestionIndexRef = useRef(0);
-  const generateRemainingFiredRef = useRef(false);
 
   const inWhiteboard = others.filter(
     (o) => o.presence?.hoveredPanel === "whiteboard",
@@ -156,7 +166,8 @@ function CollaborativeEditorInner({
     comparison: { current: 0, previous: 0, improvementPercent: 0 },
     status: "stable",
   });
-  const [isRunning, setIsRunning] = useState(false);
+  const [yExec, setYExec] = useState<Y.Map<any> | null>(null);
+  const isRunning = useRunLockHeld(yExec);
 
   // Wrappers to sync metrics history and performance data across all users via Y.js
   const setMetricsHistory = (
@@ -195,11 +206,9 @@ function CollaborativeEditorInner({
   };
 
   useEffect(() => {
-    if (!yExecRef.current) return;
+    if (!yExec) return;
     const handleExecChange = () => {
-      setIsRunning(!!yExecRef.current?.get("isRunning"));
-
-      const sharedHistory = yExecRef.current?.get("metricsHistory") as string | undefined;
+      const sharedHistory = yExec.get("metricsHistory") as string | undefined;
       if (sharedHistory) {
         try {
           setMetricsHistoryState(JSON.parse(sharedHistory));
@@ -208,7 +217,7 @@ function CollaborativeEditorInner({
         setMetricsHistoryState([]);
       }
 
-      const sharedPerf = yExecRef.current?.get("perfData") as string | undefined;
+      const sharedPerf = yExec.get("perfData") as string | undefined;
       if (sharedPerf) {
         try {
           setLocalPerfData(JSON.parse(sharedPerf));
@@ -222,13 +231,13 @@ function CollaborativeEditorInner({
         });
       }
     };
-    yExecRef.current.observe(handleExecChange);
+    yExec.observe(handleExecChange);
     handleExecChange();
 
     return () => {
-      yExecRef.current?.unobserve(handleExecChange);
+      yExec.unobserve(handleExecChange);
     };
-  }, [yExecRef.current]);
+  }, [yExec]);
 
   const hasCalledReadyRef = useRef(false);
   const cursorPanelRef = useRef<HTMLDivElement>(null);
@@ -283,6 +292,7 @@ function CollaborativeEditorInner({
     // Shared output and execution lock for all collaborators
     yOutputRef.current = yDoc.getArray("output");
     yExecRef.current = yDoc.getMap("execution");
+    setYExec(yExecRef.current);
 
     const yWhiteboardText = yDoc.getText("whiteboard");
     setYWhiteboard(yWhiteboardText);
@@ -325,12 +335,8 @@ function CollaborativeEditorInner({
         title: yMeta.get("title") as string | undefined,
         difficulty: yMeta.get("difficulty") as string | undefined,
         question: yMeta.get("question") as string | undefined,
-        hints: yMeta.get("hints")
-          ? JSON.parse(yMeta.get("hints") as string)
-          : undefined,
-        complexity: yMeta.get("complexity")
-          ? JSON.parse(yMeta.get("complexity") as string)
-          : undefined,
+        hints: parseJsonField(yMeta.get("hints")),
+        complexity: parseJsonField(yMeta.get("complexity")),
         fullSolution: yMeta.get("fullSolution") as string | undefined,
         starterCode: yMeta.get("starterCode") as string | undefined,
       });
@@ -378,6 +384,7 @@ function CollaborativeEditorInner({
       yDocRef.current = null;
       yOutputRef.current = null;
       yExecRef.current = null;
+      setYExec(null);
       yQuestionsRef.current = null;
       setIsSynced(false);
     };
@@ -532,43 +539,6 @@ function CollaborativeEditorInner({
     
   }, [isSynced, questions]);
 
-  useEffect(() => {
-    if (!isSynced || questions.length === 0) return;
-    if (generateRemainingFiredRef.current) return;
-    if (questions[1]?.status !== "pending") return;
-
-    let ctx: { prompt: string; promptType: "problem" | "profile" } | null =
-      null;
-    try {
-      const raw = sessionStorage.getItem(`ai-session-${roomId}`);
-      if (raw) ctx = JSON.parse(raw);
-    } catch {}
-    if (!ctx?.prompt) return;
-
-    try {
-      if (yExecRef.current?.get("queueStarted")) return;
-      yExecRef.current?.set("queueStarted", true);
-    } catch {}
-    generateRemainingFiredRef.current = true;
-
-    const generatedTitles = questions[0]?.title
-      ? [questions[0].title as string]
-      : [];
-    authedFetch(`/api/ai/session/generate-remaining`, roomId, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        roomId,
-        prompt: ctx.prompt,
-        promptType: ctx.promptType ?? "problem",
-        generatedTitles,
-      }),
-    }).catch((err) => {
-      console.warn("generate-remaining trigger failed:", err);
-      generateRemainingFiredRef.current = false;
-    });
-  }, [isSynced, questions, roomId]);
-
   const presenceByQuestion = useMemo(() => {
     const map = new Map<number, { name: string; color: string }[]>();
     for (const o of others) {
@@ -586,34 +556,22 @@ function CollaborativeEditorInner({
 
   const handleRetryQuestion = useCallback(
     (index: number) => {
-      let ctx: { prompt: string; promptType: "problem" | "profile" } | null =
-        null;
-      try {
-        const raw = sessionStorage.getItem(`ai-session-${roomId}`);
-        if (raw) ctx = JSON.parse(raw);
-      } catch {}
-      if (!ctx?.prompt) {
-        console.warn("question retry skipped: no prompt context for room");
-        return;
-      }
-      const generatedTitles = questions
-        .filter((q) => q.status === "ready" && q.title)
-        .map((q) => q.title as string);
-      authedFetch(`/api/ai/session/generate-remaining`, roomId, {
+      authedFetch(`/api/ai/session/retry-question`, roomId, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          roomId,
-          prompt: ctx.prompt,
-          promptType: ctx.promptType ?? "problem",
-          generatedTitles,
-          startFromIndex: index,
-        }),
-      }).catch((err) => {
-        console.warn("question retry failed:", err);
-      });
+        body: JSON.stringify({ roomId, index }),
+      })
+        .then(async (response) => {
+          if (!response.ok) {
+            const data = await response.json().catch(() => ({}));
+            console.warn("question retry refused:", data.error ?? response.status);
+          }
+        })
+        .catch((err) => {
+          console.warn("question retry failed:", err);
+        });
     },
-    [questions, roomId],
+    [roomId],
   );
 
   function handleEditorDidMount(editorInstance: any, monaco: any) {
@@ -943,7 +901,7 @@ function CollaborativeEditorInner({
                 getCode={getCode}
                 language={language}
                 yOutput={yOutputRef.current}
-                yExec={yExecRef.current}
+                yExec={yExec}
                 onOpenMetrics={() => setIsMetricsOpen(true)}
                 setMetricsHistory={setMetricsHistory}
                 setPerfData={setPerfData}
@@ -1014,7 +972,7 @@ function CollaborativeEditorInner({
                     getCode={getCode}
                     language={language}
                     yOutput={yOutputRef.current}
-                    yExec={yExecRef.current}
+                    yExec={yExec}
                     onOpenMetrics={() => setIsMetricsOpen(true)}
                     setMetricsHistory={setMetricsHistory}
                     setPerfData={setPerfData}

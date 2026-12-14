@@ -152,7 +152,8 @@ export function AIChat({ editorRef, yChat, getFullCode }: AIChatProps) {
           prompt: input,
           codeContext: codeContext?.code ?? fallbackCode,
           cursorLine: codeContext?.cursorLine,
-          history: messages.map(m => ({ role: m.role, content: m.content })),
+          // Server only reads the last 10 entries and rejects more than 50
+          history: messages.slice(-10).map(m => ({ role: m.role, content: m.content })),
         }),
       });
 

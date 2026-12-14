@@ -31,7 +31,8 @@ LIVEKIT_API_SECRET="..."
 | Variable                       | Required | Description                                                          | Example                                      |
 |--------------------------------|----------|----------------------------------------------------------------------|----------------------------------------------|
 | `PORT`                         | ✅        | HTTP server port                                                     | `1234`                                       |
-| `FRONTEND_URL`                 | ✅        | Frontend origin — used in CORS allow-list                            | `http://localhost:5173`                      |
+| `FRONTEND_URL`                 | ✅        | Frontend origin(s), comma-separated — CORS allow-list (`*` if unset) | `http://localhost:5173`                      |
+| `TRUST_PROXY_HOPS`             | ❌        | Reverse-proxy hops Express trusts for `X-Forwarded-For` (rate-limit IP). Default `1` (Render); `0` when not behind a proxy | `1` |
 | `GEMINI_API_KEY`               | ✅*       | Gemini key for Q1 + background Q2–Q5 generation & AI chat (default provider) | `AIza...`                             |
 | `AI_PROVIDER`                  | ⚠️        | `gemini` (default) or `openrouter` — selects question-gen + chat provider | `gemini`                               |
 | `AI_MODEL`                     | ⚠️        | Model override for the selected provider                             | `gemini-2.5-flash`                           |

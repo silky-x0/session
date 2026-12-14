@@ -32,6 +32,8 @@ const LANGUAGE_MAP: Record<string, { language: string; versionIndex: string }> =
 
 export const supportedLanguages = Object.keys(LANGUAGE_MAP);
 
+const JDOODLE_TIMEOUT_MS = 20_000;
+
 /**
  * Handles code execution by sending it to JDoodle API
  */
@@ -82,11 +84,14 @@ export const handleCodeExecution = async ({
         versionIndex: jdoodleConfig.versionIndex,
         stdin: stdin || "",
       }),
+      signal: AbortSignal.timeout(JDOODLE_TIMEOUT_MS),
     });
 
     if (!response.ok) {
+      // Upstream body may carry account/credit details — log it, don't return it
       const errorText = await response.text();
-      throw new Error(`JDoodle API returned HTTP ${response.status}: ${errorText}`);
+      console.error(`JDoodle API returned HTTP ${response.status}: ${errorText}`);
+      throw new AppError(502, `Code execution service returned HTTP ${response.status}`);
     }
 
     const result = (await response.json()) as {
@@ -106,10 +111,11 @@ export const handleCodeExecution = async ({
       cpuTime: result.cpuTime,
     };
   } catch (error: any) {
+    if (error instanceof AppError) throw error;
+    if (error?.name === "TimeoutError") {
+      return { stdout: "", stderr: "", exitCode: -1, timedOut: true };
+    }
     console.error("JDoodle Code Execution Error:", error);
-    throw new AppError(
-      500,
-      `Failed to execute code via JDoodle: ${error.message || error}`,
-    );
+    throw new AppError(500, "Failed to execute code");
   }
 };

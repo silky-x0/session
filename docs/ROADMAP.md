@@ -21,7 +21,7 @@ _No automated coverage yet — `backend/tests/integration/` only covers session-
 
 ### Auth, validation & rate limiting
 
-- [x] Session & request validation — **Room Session Tokens chosen over User Auth** (login-less product): backend mints short-lived HS256 JWTs bound to a `roomId` (`POST /api/sessions/:roomId/token`); `validateSessionToken` middleware guards `/api/code/*`, `/api/ai/chat`, and `POST /api/ai/session/generate-remaining` + `POST /livekit/token` with `Authorization: Bearer` (401 invalid/expired, 403 room mismatch); frontend mints/caches per-room tokens in `lib/apiClient.ts` with transparent re-mint on 401; payload caps — 20 KB code, 10 KB stdin, 8 KB prompt, 512 KB global body → 413; rate limiter now fails open fast when Redis is unreachable instead of hanging
+- [x] Session & request validation — **Room Session Tokens chosen over User Auth** (login-less product): backend mints short-lived HS256 JWTs bound to a `roomId` (`POST /api/sessions/:roomId/token`); `validateSessionToken` middleware guards `/api/code/*`, `/api/ai/chat`, and `POST /api/ai/session/retry-question` + `POST /livekit/token` with `Authorization: Bearer` (401 invalid/expired, 403 room mismatch); frontend mints/caches per-room tokens in `lib/apiClient.ts` with transparent re-mint on 401; payload caps — 20 KB code, 10 KB stdin, 8 KB prompt, 512 KB global body → 413; rate limiter now fails open fast when Redis is unreachable instead of hanging
 
 - [x] Redis-backed Token Bucket rate limiting — replaces fixed-window; constant memory footprint, immediate 429 on exhaustion, protects JDoodle/Gemini/OpenRouter paid credits
 - [x] Dual-key (compound key) rate limiting — per-IP global tier + per-(IP+Room) room tier; prevents shared-network (NAT) users from blocking each other, closes multi-room bypass
@@ -40,7 +40,7 @@ _No automated coverage yet — `backend/tests/integration/` only covers session-
 
 ### AI interview engine — multi-question flow (done, Sep 2026)
 
-- [x] 1-prompt → 5-question set — Q1 generates inline, Q2–Q5 generate sequentially in background after workspace entry (`POST /api/ai/session/generate-remaining` → 202 fire-and-forget, `questionGenerator.service.ts` with 2× auto-retry + backoff, `error` slot + manual Retry via `startFromIndex`)
+- [x] 1-prompt → 5-question set — Q1 generates inline, Q2–Q5 generate sequentially in background, started server-side by `POST /api/ai/session` (single-slot manual retry via `POST /api/ai/session/retry-question` → 202 fire-and-forget, `questionGenerator.service.ts` with 2× auto-retry + backoff, `error` slot + manual Retry via `startFromIndex`)
 - [x] Prompt intelligence — heuristic-first `promptClassifier.ts` (`problem` vs `profile`) with AI fallback + `buildFollowUpPrompt()` templates (dedupe via `previousTitles`, domain rotation for profiles, same-language lock for `problem` mode)
 - [x] Per-question collab state — `Y.Array("questions")` slots (`pending`/`generating`/`ready`/`error`) + `Y.Text("monaco-q{n}")` buffers with delta-patch writes (`patchLiveblocksQuestionSlot`), `Y.Text("monaco")` retired with single-question fallback
 - [x] QuestionSidebar browser — 5-slot list (spinner/tooltip for pending, retry for errors), per-row hints/solution accordions, presence avatar dots via `currentQuestionIndex`, single Monaco instance rebind on switch, double-trigger guard (`pending` check + `execution.queueStarted`)

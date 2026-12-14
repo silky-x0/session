@@ -1,4 +1,9 @@
-import { beforeAll, afterAll, vi } from 'vitest';
+import { beforeAll, beforeEach, afterAll, vi } from 'vitest';
+import { resetMemoryBuckets } from '../src/middleware/rateLimiter';
+
+beforeEach(() => {
+  resetMemoryBuckets();
+});
 
 // Mock environment variables for tests
 beforeAll(() => {
